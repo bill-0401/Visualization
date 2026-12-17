@@ -1,0 +1,169 @@
+---
+title: "Visualization of Top 10 Companies Percentage of S&P 500 Market Cap"
+author: "Lam Ching Tin"
+output:
+  html_document:
+    df_print: paged
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(DBI)
+library(RPostgres)
+library(dbplyr)
+```
+
+# 2. Accessing data on WRDS
+```{r,eval=FALSE}
+wrds <-
+  dbConnect(
+    Postgres(),
+    host = 'wrds-pgdata.wharton.upenn.edu',
+    port = 9737,
+    sslmode = 'require',
+    dbname = 'wrds', 
+    user = '',
+    password =''
+    )
+```
+This line of code basically set up the RStudio to connect to WRDS using our own user name and password.
+
+```{r,eval=FALSE}
+msp500 <-
+  wrds %>%
+  tbl(
+    in_schema(
+      'crsp',
+      'msp500list')
+    )
+
+msf <-
+  wrds %>%
+  tbl(
+    in_schema(
+      "crsp", 
+      "msf")
+    ) %>%
+  filter(
+    year(date) >= 1990
+    )
+
+sp500 <-
+  msp500 %>%
+  inner_join(
+    msf %>%
+      select(date, permno, permco, prc, shrout),
+    by ='permno'
+    ) %>%
+  filter(
+    date >= start,
+    date <= ending
+    ) %>%
+  arrange(date) %>%
+  collect
+```
+What it is doing is that we first try to access the msp500list dataset in the the Center for Research in Security Prices data library. 
+
+Then we try to access the msf dataset in the the Center for Research in Security Prices data library and only keep the data in and after 1990.
+
+Finally, we join the msp500 dataset with the date, permno, permco, prc, shrout data in the msf dataset, when the identifier of the stock matches. Then we keep only the data after start and before ending and arrange the whole data in ascending order of date.
+
+```{r,eval=FALSE}
+msenames <-
+  wrds %>%
+  tbl(in_schema("crsp", "msenames")) %>%
+  select(
+    comnam, ncusip, namedt, nameendt, permno, shrcd, exchcd, hsiccd, ticker
+    ) %>%
+  collect
+
+ccm <-
+  wrds %>%
+  tbl(in_schema("crsp", "ccmxpf_linktable")) %>%
+  select(
+    gvkey,
+    iid = liid,
+    permno = lpermno,
+    linktype,
+    linkprim,
+    linkdt,
+    linkenddt
+    ) %>%
+  filter(
+    substr(linktype, 1, 1) == "L",
+    linkprim %in% c("C", "P")
+    ) %>%
+  mutate(
+    linkenddt = coalesce(linkenddt, sql("current_date"))
+    ) %>%
+  collect
+
+dbDisconnect(wrds)
+```
+First, we try to access the msenames dataset in the Center for Research in Security Prices data library. Then select only a few types of the data for us to filter the conditions and identifier information, so that we can define our sample and to be able to link the data correctly.
+
+Then, we access the ccmxpf_linktable data set in the Center for Research in Security Prices data Library. Then we select a few columns of data and rename liid to iid and lpermno to permno. Then we keep only links where the first character of linktype is "L", and keep only linkprim of primary in CRSP and Compustat. Then we change NA date in linkenddt to the current date.
+
+## What does the collect function do and when should you use it?
+The collect function executes the pending database query and downloads the results into R's memory as a local tibble (data frame). We should use it when we are dealing with an online database, to bring the data into the local environment after filtering, aggregating and joining the data in the database.
+
+## Why save the files to .rds file and change the chunks' setting to eval=FALSE
+```{r,eval=FALSE}
+saveRDS(sp500, file = "/Users/lctb_4.1/Downloads/sp500.rds")
+saveRDS(msenames, file = "/Users/lctb_4.1/Downloads/msenames.rds")
+saveRDS(ccm, file = "/Users/lctb_4.1/Downloads/ccm.rds")
+```
+Querying WRDS can take minutes to hours depending on the size and complexity of the query so we should use the saveRDS() function to avoid having to re-run the queries every time we knit the file. Loading a local .rds file takes only a few seconds in comparison. Also, WRDS access and the data may change overtime and by doing so we can freeze the data.
+
+Setting the chunks' setting to eval=FALSE can avoid re-running the queries when knitting the file as the code is not executed even though still displayed.
+
+# 3. Visualization
+```{r}
+msp <- readRDS("/Users/lctb_4.1/Downloads/msp500.rds")
+msf <- readRDS("/Users/lctb_4.1/Downloads/msf.rds")
+sp500 <- readRDS("/Users/lctb_4.1/Downloads/sp500.rds")
+msenames <- readRDS("/Users/lctb_4.1/Downloads/msenames.rds")
+ccm <- readRDS("/Users/lctb_4.1/Downloads/ccm.rds")
+
+top10_shares <-
+  sp500 %>%
+  mutate(
+    mktcap = abs(prc)*shrout
+  ) %>%
+  summarise(
+    company_mktcap = sum(mktcap),
+    .by = c(date,permco),
+    na.rm = TRUE
+  ) %>%
+  group_by(date) %>%
+  arrange(date, desc(company_mktcap)) %>%
+  mutate(
+    rank = row_number(),
+    total_mktcap = sum(company_mktcap, na.rm = TRUE)
+  ) %>%
+  filter(rank<=10) %>%
+  summarise(
+    top10_mktcap = sum(company_mktcap, na.rm = TRUE),
+    total_mktcap = first(total_mktcap)
+  ) %>%
+  mutate(
+    top10_pct = top10_mktcap/total_mktcap*100
+  )
+
+top10_shares %>%
+  ggplot(
+    aes(x=date,y=top10_pct)
+  ) +
+  geom_line() +
+  labs(
+    title = "Top 10 Companies' % of S&P 500 Market Cap",
+    x = "Year",
+    y = "Top 10 share of total market cap (%)"
+  )
+```
+
+
+
+
+
+
